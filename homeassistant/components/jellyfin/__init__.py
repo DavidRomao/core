@@ -1,5 +1,6 @@
 """The Jellyfin integration."""
 
+import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -9,6 +10,34 @@ from homeassistant.helpers import device_registry as dr
 from .client_wrapper import CannotConnect, InvalidAuth, create_client, validate_input
 from .const import CONF_CLIENT_DEVICE_ID, DEFAULT_NAME, DOMAIN, PLATFORMS
 from .coordinator import JellyfinConfigEntry, JellyfinDataUpdateCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+# WebSocket session update subscription (initial delay 0 ms, interval 1500 ms)
+SESSIONS_START_DATA = "0,1500"
+
+
+def _make_websocket_callback(hass: HomeAssistant, coordinator: JellyfinDataUpdateCoordinator):
+    """Build a callback for the Jellyfin client WebSocket (runs in WS thread)."""
+
+    def _on_message(message_type: str, data: Any) -> None:
+        if message_type == "WebSocketConnect":
+            try:
+                coordinator.api_client.wsc.send("SessionsStart", SESSIONS_START_DATA)
+            except (ValueError, AttributeError) as err:
+                _LOGGER.warning("Could not send SessionsStart: %s", err)
+            return
+        if message_type in ("WebSocketDisconnect", "WebSocketError"):
+            _LOGGER.debug("Jellyfin WebSocket: %s", message_type)
+            return
+        if message_type == "Sessions":
+            hass.loop.call_soon_threadsafe(
+                lambda: hass.async_create_task(
+                    coordinator.async_handle_ws_message(message_type, data)
+                )
+            )
+
+    return _on_message
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: JellyfinConfigEntry) -> bool:
@@ -49,6 +78,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: JellyfinConfigEntry) -> 
 
     entry.runtime_data = coordinator
     entry.async_on_unload(client.stop)
+
+    # Start WebSocket for real-time session updates (library callback runs in WS thread)
+    client.logged_in = True
+    client.callback = _make_websocket_callback(hass, coordinator)
+    await hass.async_add_executor_job(client.start, True, True)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

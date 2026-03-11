@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.setup import async_setup_component
 
-from . import async_load_json_fixture
+from . import async_load_json_fixture, load_json_fixture
 
 from tests.common import MockConfigEntry
 from tests.typing import WebSocketGenerator
@@ -110,3 +110,44 @@ async def test_device_remove_devices(
         old_device_entry.id, mock_config_entry.entry_id
     )
     assert response["success"]
+
+
+async def test_websocket_sessions_start_sent(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_jellyfin: MagicMock,
+    mock_client: MagicMock,
+) -> None:
+    """Test that SessionsStart is sent when WebSocket connects."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_client.callback is not None
+    mock_client.callback("WebSocketConnect", None)
+    mock_client.wsc.send.assert_called_once_with("SessionsStart", "0,1500")
+
+
+async def test_websocket_sessions_message_updates_coordinator(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_jellyfin: MagicMock,
+    mock_client: MagicMock,
+) -> None:
+    """Test that a Sessions WebSocket message updates the coordinator data."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    sessions_list = load_json_fixture("sessions.json")
+
+    assert mock_client.callback is not None
+    mock_client.callback("Sessions", sessions_list)
+    await hass.async_block_till_done()
+
+    # Coordinator should have session data (same filtering as REST: exclude own device)
+    assert len(coordinator.data) > 0
+    for session_id, session in coordinator.data.items():
+        assert session["DeviceId"] != coordinator.client_device_id
+        assert session["Client"] != "Home Assistant"

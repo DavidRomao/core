@@ -104,6 +104,7 @@ def mock_client(
     jf_client.auth = mock_auth
     jf_client.config = mock_config
     jf_client.jellyfin = mock_api
+    jf_client.wsc = MagicMock()  # WebSocket client (for SessionsStart etc.)
 
     return jf_client
 

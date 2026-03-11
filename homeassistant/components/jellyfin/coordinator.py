@@ -67,3 +67,33 @@ class JellyfinDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         self.device_ids = {session["DeviceId"] for session in sessions_by_id.values()}
 
         return sessions_by_id
+
+    def _sessions_from_ws_data(self, data: Any) -> dict[str, dict[str, Any]]:
+        """Build sessions_by_id from WebSocket message data (same filtering as _async_update_data)."""
+        if not data:
+            return {}
+        # Server may send list of sessions or a dict with a list (e.g. under "Sessions")
+        raw: list[dict[str, Any]]
+        if isinstance(data, list):
+            raw = data
+        elif isinstance(data, dict) and "Sessions" in data:
+            raw = data["Sessions"]
+        else:
+            raw = data.get("value", []) if isinstance(data, dict) else []
+        if not isinstance(raw, list):
+            return {}
+        sessions_by_id: dict[str, dict[str, Any]] = {
+            session["Id"]: session
+            for session in raw
+            if isinstance(session, dict)
+            and session.get("DeviceId") != self.client_device_id
+            and session.get("Client") != USER_APP_NAME
+        }
+        self.device_ids = {s["DeviceId"] for s in sessions_by_id.values()}
+        return sessions_by_id
+
+    async def async_handle_ws_message(self, message_type: str, data: Any) -> None:
+        """Handle a WebSocket message from the Jellyfin server (run on HA loop)."""
+        if message_type == "Sessions":
+            sessions_by_id = self._sessions_from_ws_data(data)
+            self.async_set_updated_data(sessions_by_id)
